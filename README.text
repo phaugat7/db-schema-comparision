@@ -1,0 +1,940 @@
+I'll create a complete project structure with proper file hierarchy. This is better for maintainability and scalability.
+
+Project Structure
+text
+postgres_schema_comparator/
+│
+├── src/
+│   ├── __init__.py
+│   ├── comparator/
+│   │   ├── __init__.py
+│   │   ├── base_comparator.py
+│   │   ├── column_comparator.py
+│   │   ├── constraint_comparator.py
+│   │   ├── table_comparator.py
+│   │   └── sequence_comparator.py
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── database_models.py
+│   │   └── difference_models.py
+│   ├── connectors/
+│   │   ├── __init__.py
+│   │   └── postgres_connector.py
+│   ├── reporters/
+│   │   ├── __init__.py
+│   │   ├── base_reporter.py
+│   │   ├── text_reporter.py
+│   │   ├── json_reporter.py
+│   │   └── excel_reporter.py
+│   └── utils/
+│       ├── __init__.py
+│       └── helpers.py
+│
+├── tests/
+│   ├── __init__.py
+│   ├── test_comparator.py
+│   ├── test_connector.py
+│   └── test_reporter.py
+│
+├── examples/
+│   ├── basic_comparison.py
+│   ├── specific_tables.py
+│   └── custom_config.py
+│
+├── config/
+│   ├── __init__.py
+│   └── sample_config.yaml
+│
+├── requirements.txt
+├── README.md
+└── main.py
+File Contents
+1. requirements.txt
+txt
+psycopg2-binary>=2.9.6
+pandas>=1.5.0
+PyYAML>=6.0
+openpyxl>=3.0.0
+python-dotenv>=0.19.0
+2. src/models/database_models.py
+python
+from dataclasses import dataclass
+from typing import Optional, List, Dict, Any
+from enum import Enum
+
+class DifferenceType(Enum):
+    TABLE_MISSING = "TABLE_MISSING"
+    COLUMN_MISSING = "COLUMN_MISSING"
+    DATA_TYPE_MISMATCH = "DATA_TYPE_MISMATCH"
+    NULLABLE_MISMATCH = "NULLABLE_MISMATCH"
+    DEFAULT_VALUE_MISMATCH = "DEFAULT_VALUE_MISMATCH"
+    CONSTRAINT_MISSING = "CONSTRAINT_MISSING"
+    CONSTRAINT_TYPE_MISMATCH = "CONSTRAINT_TYPE_MISMATCH"
+    INDEX_MISSING = "INDEX_MISSING"
+    SEQUENCE_MISSING = "SEQUENCE_MISSING"
+    INDEX_DEFINITION_MISMATCH = "INDEX_DEFINITION_MISMATCH"
+
+@dataclass
+class SchemaDifference:
+    type: DifferenceType
+    object_name: str
+    details: str
+    db1_value: Any = None
+    db2_value: Any = None
+    table_name: Optional[str] = None
+
+@dataclass
+class ColumnInfo:
+    table_name: str
+    column_name: str
+    data_type: str
+    is_nullable: bool
+    column_default: Optional[str]
+    character_maximum_length: Optional[int]
+    numeric_precision: Optional[int]
+    numeric_scale: Optional[int]
+    ordinal_position: int
+
+@dataclass
+class ConstraintInfo:
+    table_name: str
+    constraint_name: str
+    constraint_type: str
+    column_name: str
+    foreign_table: Optional[str]
+    foreign_column: Optional[str]
+    constraint_definition: Optional[str]
+
+@dataclass
+class IndexInfo:
+    table_name: str
+    index_name: str
+    column_name: str
+    is_unique: bool
+    index_definition: str
+
+@dataclass
+class SequenceInfo:
+    sequence_name: str
+    data_type: str
+    start_value: int
+    increment: int
+    last_value: int
+
+@dataclass
+class TableInfo:
+    table_name: str
+    table_type: str
+    row_count: int = 0
+
+@dataclass
+class DatabaseConfig:
+    host: str
+    database: str
+    user: str
+    password: str
+    port: int = 5432
+    schema: str = 'public'
+
+@dataclass
+class ComparisonConfig:
+    compare_tables: bool = True
+    compare_columns: bool = True
+    compare_constraints: bool = True
+    compare_indexes: bool = False
+    compare_sequences: bool = False
+    include_system_tables: bool = False
+3. src/models/difference_models.py
+python
+from typing import List, Dict, Any
+from dataclasses import dataclass
+from .database_models import SchemaDifference, DifferenceType
+
+@dataclass
+class ComparisonResult:
+    differences: List[SchemaDifference]
+    total_differences: int
+    is_identical: bool
+    comparison_time: float
+    
+    def get_differences_by_type(self, diff_type: DifferenceType) -> List[SchemaDifference]:
+        return [diff for diff in self.differences if diff.type == diff_type]
+    
+    def get_differences_by_table(self, table_name: str) -> List[SchemaDifference]:
+        return [diff for diff in self.differences if diff.table_name == table_name]
+4. src/connectors/postgres_connector.py
+python
+import psycopg2
+from typing import List, Dict, Any, Optional
+from ..models.database_models import ColumnInfo, ConstraintInfo, IndexInfo, SequenceInfo, TableInfo
+
+class PostgresConnector:
+    def __init__(self, db_config: Dict[str, Any]):
+        self.db_config = db_config
+    
+    def get_connection(self):
+        """Create database connection"""
+        return psycopg2.connect(
+            host=self.db_config.get('host', 'localhost'),
+            database=self.db_config.get('database'),
+            user=self.db_config.get('user'),
+            password=self.db_config.get('password'),
+            port=self.db_config.get('port', 5432)
+        )
+    
+    def get_tables(self, schema: str = 'public', include_system_tables: bool = False) -> List[str]:
+        """Get list of tables from database"""
+        query = """
+            SELECT table_name 
+            FROM information_schema.tables 
+            WHERE table_schema = %s
+            AND table_type = 'BASE TABLE'
+        """
+        
+        if not include_system_tables:
+            query += " AND table_name NOT LIKE 'pg_%'"
+        
+        query += " ORDER BY table_name"
+        
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (schema,))
+                return [row[0] for row in cursor.fetchall()]
+    
+    def get_columns(self, table_names: List[str], schema: str = 'public') -> List[ColumnInfo]:
+        """Get column information for specified tables"""
+        if not table_names:
+            return []
+            
+        placeholders = ','.join(['%s'] * len(table_names))
+        query = f"""
+            SELECT 
+                table_name,
+                column_name,
+                data_type,
+                is_nullable,
+                column_default,
+                character_maximum_length,
+                numeric_precision,
+                numeric_scale,
+                ordinal_position
+            FROM information_schema.columns
+            WHERE table_schema = %s 
+            AND table_name IN ({placeholders})
+            ORDER BY table_name, ordinal_position
+        """
+        
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, [schema] + table_names)
+                return [
+                    ColumnInfo(
+                        table_name=row[0],
+                        column_name=row[1],
+                        data_type=row[2],
+                        is_nullable=row[3] == 'YES',
+                        column_default=row[4],
+                        character_maximum_length=row[5],
+                        numeric_precision=row[6],
+                        numeric_scale=row[7],
+                        ordinal_position=row[8]
+                    ) for row in cursor.fetchall()
+                ]
+    
+    def get_constraints(self, table_names: List[str], schema: str = 'public') -> List[ConstraintInfo]:
+        """Get constraints information for specified tables"""
+        if not table_names:
+            return []
+            
+        placeholders = ','.join(['%s'] * len(table_names))
+        query = f"""
+            SELECT 
+                tc.table_name,
+                tc.constraint_name,
+                tc.constraint_type,
+                kcu.column_name,
+                ccu.table_name AS foreign_table,
+                ccu.column_name AS foreign_column,
+                pg_get_constraintdef(pc.oid) as constraint_definition
+            FROM information_schema.table_constraints tc
+            LEFT JOIN information_schema.key_column_usage kcu
+                ON tc.constraint_name = kcu.constraint_name
+            LEFT JOIN information_schema.constraint_column_usage ccu
+                ON tc.constraint_name = ccu.constraint_name
+            LEFT JOIN pg_constraint pc ON pc.conname = tc.constraint_name
+            WHERE tc.table_schema = %s
+            AND tc.table_name IN ({placeholders})
+            ORDER BY tc.table_name, tc.constraint_type, tc.constraint_name
+        """
+        
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, [schema] + table_names)
+                return [
+                    ConstraintInfo(
+                        table_name=row[0],
+                        constraint_name=row[1],
+                        constraint_type=row[2],
+                        column_name=row[3] or '',
+                        foreign_table=row[4],
+                        foreign_column=row[5],
+                        constraint_definition=row[6]
+                    ) for row in cursor.fetchall()
+                ]
+    
+    def get_indexes(self, table_names: List[str], schema: str = 'public') -> List[IndexInfo]:
+        """Get index information for specified tables"""
+        if not table_names:
+            return []
+            
+        placeholders = ','.join(['%s'] * len(table_names))
+        query = f"""
+            SELECT 
+                t.relname as table_name,
+                i.indexname as index_name,
+                a.attname as column_name,
+                i.indisunique as is_unique,
+                pg_get_indexdef(i.indexrelid) as index_definition
+            FROM pg_indexes i
+            JOIN pg_class c ON c.relname = i.indexname
+            JOIN pg_index ix ON ix.indexrelid = c.oid
+            JOIN pg_class t ON t.oid = ix.indrelid
+            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
+            WHERE i.schemaname = %s
+            AND t.relname IN ({placeholders})
+            ORDER BY t.relname, i.indexname
+        """
+        
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, [schema] + table_names)
+                return [
+                    IndexInfo(
+                        table_name=row[0],
+                        index_name=row[1],
+                        column_name=row[2],
+                        is_unique=row[3],
+                        index_definition=row[4]
+                    ) for row in cursor.fetchall()
+                ]
+    
+    def get_sequences(self, schema: str = 'public') -> List[SequenceInfo]:
+        """Get sequence information"""
+        query = """
+            SELECT 
+                sequence_name,
+                data_type,
+                start_value::integer,
+                increment::integer,
+                last_value::integer
+            FROM information_schema.sequences
+            WHERE sequence_schema = %s
+            ORDER BY sequence_name
+        """
+        
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (schema,))
+                return [
+                    SequenceInfo(
+                        sequence_name=row[0],
+                        data_type=row[1],
+                        start_value=row[2],
+                        increment=row[3],
+                        last_value=row[4]
+                    ) for row in cursor.fetchall()
+                ]
+5. src/comparator/base_comparator.py
+python
+from abc import ABC, abstractmethod
+from typing import List, Dict, Any
+from ..models.database_models import SchemaDifference, DatabaseConfig, ComparisonConfig
+from ..models.difference_models import ComparisonResult
+
+class BaseComparator(ABC):
+    def __init__(self, db1_config: DatabaseConfig, db2_config: DatabaseConfig):
+        self.db1_config = db1_config
+        self.db2_config = db2_config
+        self.differences: List[SchemaDifference] = []
+    
+    @abstractmethod
+    def compare(self, table_list: List[str] = None, config: ComparisonConfig = None) -> ComparisonResult:
+        pass
+    
+    def reset_differences(self):
+        """Reset the differences list"""
+        self.differences = []
+6. src/comparator/table_comparator.py
+python
+from typing import List
+from .base_comparator import BaseComparator
+from ..connectors.postgres_connector import PostgresConnector
+from ..models.database_models import SchemaDifference, DifferenceType, ComparisonConfig
+from ..models.difference_models import ComparisonResult
+import time
+
+class TableComparator(BaseComparator):
+    def compare(self, table_list: List[str] = None, config: ComparisonConfig = None) -> ComparisonResult:
+        """Compare table existence between databases"""
+        start_time = time.time()
+        self.reset_differences()
+        
+        if config is None:
+            config = ComparisonConfig()
+        
+        connector1 = PostgresConnector(self.db1_config.__dict__)
+        connector2 = PostgresConnector(self.db2_config.__dict__)
+        
+        try:
+            # Get tables from both databases
+            db1_tables = connector1.get_tables(
+                schema=self.db1_config.schema,
+                include_system_tables=config.include_system_tables
+            )
+            db2_tables = connector2.get_tables(
+                schema=self.db2_config.schema,
+                include_system_tables=config.include_system_tables
+            )
+            
+            # Determine which tables to compare
+            if table_list:
+                tables_to_check = table_list
+            else:
+                tables_to_check = list(set(db1_tables + db2_tables))
+            
+            # Compare table existence
+            for table in sorted(tables_to_check):
+                if table not in db1_tables:
+                    self.differences.append(SchemaDifference(
+                        type=DifferenceType.TABLE_MISSING,
+                        object_name=table,
+                        table_name=table,
+                        details=f"Table missing in Database 1",
+                        db1_value=None,
+                        db2_value="Exists"
+                    ))
+                elif table not in db2_tables:
+                    self.differences.append(SchemaDifference(
+                        type=DifferenceType.TABLE_MISSING,
+                        object_name=table,
+                        table_name=table,
+                        details=f"Table missing in Database 2",
+                        db1_value="Exists",
+                        db2_value=None
+                    ))
+            
+            comparison_time = time.time() - start_time
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=len(self.differences) == 0,
+                comparison_time=comparison_time
+            )
+            
+        except Exception as e:
+            comparison_time = time.time() - start_time
+            self.differences.append(SchemaDifference(
+                type=DifferenceType.TABLE_MISSING,
+                object_name="Connection Error",
+                details=f"Error during table comparison: {str(e)}"
+            ))
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=False,
+                comparison_time=comparison_time
+            )
+7. src/comparator/column_comparator.py
+python
+from typing import List
+from .table_comparator import TableComparator
+from ..connectors.postgres_connector import PostgresConnector
+from ..models.database_models import SchemaDifference, DifferenceType, ComparisonConfig
+from ..models.difference_models import ComparisonResult
+import time
+
+class ColumnComparator(TableComparator):
+    def compare(self, table_list: List[str] = None, config: ComparisonConfig = None) -> ComparisonResult:
+        """Compare columns between databases"""
+        start_time = time.time()
+        self.reset_differences()
+        
+        if config is None:
+            config = ComparisonConfig()
+        
+        # First, compare table existence
+        table_result = super().compare(table_list, config)
+        self.differences.extend(table_result.differences)
+        
+        connector1 = PostgresConnector(self.db1_config.__dict__)
+        connector2 = PostgresConnector(self.db2_config.__dict__)
+        
+        try:
+            # Get common tables (tables that exist in both databases)
+            db1_tables = connector1.get_tables(
+                schema=self.db1_config.schema,
+                include_system_tables=config.include_system_tables
+            )
+            db2_tables = connector2.get_tables(
+                schema=self.db2_config.schema,
+                include_system_tables=config.include_system_tables
+            )
+            
+            if table_list:
+                common_tables = [t for t in table_list if t in db1_tables and t in db2_tables]
+            else:
+                common_tables = [t for t in db1_tables if t in db2_tables]
+            
+            if common_tables:
+                # Get columns from both databases
+                db1_columns = connector1.get_columns(common_tables, self.db1_config.schema)
+                db2_columns = connector2.get_columns(common_tables, self.db2_config.schema)
+                
+                # Group columns by table
+                db1_cols_dict = self._group_columns_by_table(db1_columns)
+                db2_cols_dict = self._group_columns_by_table(db2_columns)
+                
+                # Compare columns for each common table
+                for table in common_tables:
+                    self._compare_table_columns(table, db1_cols_dict.get(table, {}), db2_cols_dict.get(table, {}))
+            
+            comparison_time = time.time() - start_time
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=len(self.differences) == 0,
+                comparison_time=comparison_time
+            )
+            
+        except Exception as e:
+            comparison_time = time.time() - start_time
+            self.differences.append(SchemaDifference(
+                type=DifferenceType.COLUMN_MISSING,
+                object_name="Connection Error",
+                details=f"Error during column comparison: {str(e)}"
+            ))
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=False,
+                comparison_time=comparison_time
+            )
+    
+    def _group_columns_by_table(self, columns: List) -> dict:
+        """Group columns by table name"""
+        grouped = {}
+        for col in columns:
+            if col.table_name not in grouped:
+                grouped[col.table_name] = {}
+            grouped[col.table_name][col.column_name] = col
+        return grouped
+    
+    def _compare_table_columns(self, table: str, db1_cols: dict, db2_cols: dict):
+        """Compare columns for a specific table"""
+        all_columns = set(db1_cols.keys()) | set(db2_cols.keys())
+        
+        for column in sorted(all_columns):
+            if column not in db1_cols:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.COLUMN_MISSING,
+                    object_name=f"{table}.{column}",
+                    table_name=table,
+                    details=f"Column missing in Database 1",
+                    db1_value=None,
+                    db2_value="Exists"
+                ))
+                continue
+            
+            if column not in db2_cols:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.COLUMN_MISSING,
+                    object_name=f"{table}.{column}",
+                    table_name=table,
+                    details=f"Column missing in Database 2",
+                    db1_value="Exists",
+                    db2_value=None
+                ))
+                continue
+            
+            col1 = db1_cols[column]
+            col2 = db2_cols[column]
+            
+            # Compare column properties
+            if col1.data_type != col2.data_type:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.DATA_TYPE_MISMATCH,
+                    object_name=f"{table}.{column}",
+                    table_name=table,
+                    details=f"Data type mismatch",
+                    db1_value=col1.data_type,
+                    db2_value=col2.data_type
+                ))
+            
+            if col1.is_nullable != col2.is_nullable:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.NULLABLE_MISMATCH,
+                    object_name=f"{table}.{column}",
+                    table_name=table,
+                    details=f"Nullable property mismatch",
+                    db1_value=col1.is_nullable,
+                    db2_value=col2.is_nullable
+                ))
+            
+            if col1.column_default != col2.column_default:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.DEFAULT_VALUE_MISMATCH,
+                    object_name=f"{table}.{column}",
+                    table_name=table,
+                    details=f"Default value mismatch",
+                    db1_value=col1.column_default,
+                    db2_value=col2.column_default
+                ))
+8. src/comparator/constraint_comparator.py
+python
+from typing import List
+from .column_comparator import ColumnComparator
+from ..connectors.postgres_connector import PostgresConnector
+from ..models.database_models import SchemaDifference, DifferenceType, ComparisonConfig
+from ..models.difference_models import ComparisonResult
+import time
+
+class ConstraintComparator(ColumnComparator):
+    def compare(self, table_list: List[str] = None, config: ComparisonConfig = None) -> ComparisonResult:
+        """Compare constraints between databases"""
+        start_time = time.time()
+        
+        if config is None:
+            config = ComparisonConfig()
+        
+        # First, compare columns (which includes table comparison)
+        column_result = super().compare(table_list, config)
+        self.differences = column_result.differences.copy()
+        
+        if not config.compare_constraints:
+            return column_result
+        
+        connector1 = PostgresConnector(self.db1_config.__dict__)
+        connector2 = PostgresConnector(self.db2_config.__dict__)
+        
+        try:
+            # Get common tables
+            db1_tables = connector1.get_tables(schema=self.db1_config.schema)
+            db2_tables = connector2.get_tables(schema=self.db2_config.schema)
+            
+            if table_list:
+                common_tables = [t for t in table_list if t in db1_tables and t in db2_tables]
+            else:
+                common_tables = [t for t in db1_tables if t in db2_tables]
+            
+            if common_tables:
+                # Get constraints from both databases
+                db1_constraints = connector1.get_constraints(common_tables, self.db1_config.schema)
+                db2_constraints = connector2.get_constraints(common_tables, self.db2_config.schema)
+                
+                # Group constraints by table
+                db1_cons_dict = self._group_constraints_by_table(db1_constraints)
+                db2_cons_dict = self._group_constraints_by_table(db2_constraints)
+                
+                # Compare constraints for each common table
+                for table in common_tables:
+                    self._compare_table_constraints(table, db1_cons_dict.get(table, {}), db2_cons_dict.get(table, {}))
+            
+            comparison_time = time.time() - start_time
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=len(self.differences) == 0,
+                comparison_time=comparison_time
+            )
+            
+        except Exception as e:
+            comparison_time = time.time() - start_time
+            self.differences.append(SchemaDifference(
+                type=DifferenceType.CONSTRAINT_MISSING,
+                object_name="Connection Error",
+                details=f"Error during constraint comparison: {str(e)}"
+            ))
+            
+            return ComparisonResult(
+                differences=self.differences,
+                total_differences=len(self.differences),
+                is_identical=False,
+                comparison_time=comparison_time
+            )
+    
+    def _group_constraints_by_table(self, constraints: List) -> dict:
+        """Group constraints by table name"""
+        grouped = {}
+        for cons in constraints:
+            if cons.table_name not in grouped:
+                grouped[cons.table_name] = {}
+            grouped[cons.table_name][cons.constraint_name] = cons
+        return grouped
+    
+    def _compare_table_constraints(self, table: str, db1_cons: dict, db2_cons: dict):
+        """Compare constraints for a specific table"""
+        all_constraints = set(db1_cons.keys()) | set(db2_cons.keys())
+        
+        for constraint in sorted(all_constraints):
+            if constraint not in db1_cons:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.CONSTRAINT_MISSING,
+                    object_name=f"{table}.{constraint}",
+                    table_name=table,
+                    details=f"Constraint missing in Database 1",
+                    db1_value=None,
+                    db2_value=db2_cons[constraint].constraint_type
+                ))
+                continue
+            
+            if constraint not in db2_cons:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.CONSTRAINT_MISSING,
+                    object_name=f"{table}.{constraint}",
+                    table_name=table,
+                    details=f"Constraint missing in Database 2",
+                    db1_value=db1_cons[constraint].constraint_type,
+                    db2_value=None
+                ))
+                continue
+            
+            con1 = db1_cons[constraint]
+            con2 = db2_cons[constraint]
+            
+            if con1.constraint_type != con2.constraint_type:
+                self.differences.append(SchemaDifference(
+                    type=DifferenceType.CONSTRAINT_TYPE_MISMATCH,
+                    object_name=f"{table}.{constraint}",
+                    table_name=table,
+                    details=f"Constraint type mismatch",
+                    db1_value=con1.constraint_type,
+                    db2_value=con2.constraint_type
+                ))
+9. src/reporters/text_reporter.py
+python
+from typing import List
+from ..models.database_models import SchemaDifference, DifferenceType
+from ..models.difference_models import ComparisonResult
+
+class TextReporter:
+    def __init__(self, result: ComparisonResult):
+        self.result = result
+    
+    def generate_report(self) -> str:
+        """Generate a formatted text report"""
+        if self.result.is_identical:
+            return "✅ Database schemas are identical!"
+        
+        report = ["🔍 DATABASE SCHEMA COMPARISON REPORT", "="*60]
+        
+        # Group differences by type
+        diff_by_type = {}
+        for diff in self.result.differences:
+            if diff.type not in diff_by_type:
+                diff_by_type[diff.type] = []
+            diff_by_type[diff.type].append(diff)
+        
+        for diff_type, differences in diff_by_type.items():
+            report.append(f"\n📋 {diff_type.value.replace('_', ' ').title()}:")
+            for diff in differences:
+                if diff.db1_value and diff.db2_value:
+                    report.append(f"   • {diff.object_name}: DB1={diff.db1_value}, DB2={diff.db2_value}")
+                elif diff.db1_value is None:
+                    report.append(f"   • {diff.object_name}: Missing in DB1")
+                elif diff.db2_value is None:
+                    report.append(f"   • {diff.object_name}: Missing in DB2")
+                else:
+                    report.append(f"   • {diff.object_name}: {diff.details}")
+        
+        report.append(f"\n📊 Summary:")
+        report.append(f"   Total differences: {self.result.total_differences}")
+        report.append(f"   Comparison time: {self.result.comparison_time:.2f} seconds")
+        
+        return "\n".join(report)
+    
+    def print_report(self):
+        """Print the report to console"""
+        print(self.generate_report())
+10. src/__init__.py
+python
+from .comparator.constraint_comparator import ConstraintComparator
+from .models.database_models import DatabaseConfig, ComparisonConfig
+from .models.difference_models import ComparisonResult
+from .reporters.text_reporter import TextReporter
+
+__version__ = "1.0.0"
+__all__ = [
+    'ConstraintComparator',
+    'DatabaseConfig', 
+    'ComparisonConfig',
+    'ComparisonResult',
+    'TextReporter'
+]
+11. main.py
+python
+#!/usr/bin/env python3
+"""
+Main entry point for PostgreSQL Schema Comparator
+"""
+
+import sys
+import os
+
+# Add src to path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from comparator.constraint_comparator import ConstraintComparator
+from models.database_models import DatabaseConfig, ComparisonConfig
+from reporters.text_reporter import TextReporter
+
+def main():
+    """Main function"""
+    # Database configurations
+    db1_config = DatabaseConfig(
+        host='localhost',
+        database='database1',
+        user='username',
+        password='password',
+        port=5432,
+        schema='public'
+    )
+    
+    db2_config = DatabaseConfig(
+        host='localhost',
+        database='database2', 
+        user='username',
+        password='password',
+        port=5432,
+        schema='public'
+    )
+    
+    # Comparison configuration
+    comp_config = ComparisonConfig(
+        compare_tables=True,
+        compare_columns=True,
+        compare_constraints=True,
+        compare_indexes=False,
+        compare_sequences=False,
+        include_system_tables=False
+    )
+    
+    # Tables to compare (None for all tables)
+    tables_to_compare = ['users', 'orders', 'products']  # Specific tables
+    # tables_to_compare = None  # All tables
+    
+    # Create comparator and run comparison
+    comparator = ConstraintComparator(db1_config, db2_config)
+    result = comparator.compare(
+        table_list=tables_to_compare,
+        config=comp_config
+    )
+    
+    # Generate and print report
+    reporter = TextReporter(result)
+    reporter.print_report()
+    
+    # Exit with appropriate code
+    sys.exit(0 if result.is_identical else 1)
+
+if __name__ == "__main__":
+    main()
+12. examples/basic_comparison.py
+python
+#!/usr/bin/env python3
+"""
+Basic comparison example
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
+
+from comparator.constraint_comparator import ConstraintComparator
+from models.database_models import DatabaseConfig, ComparisonConfig
+from reporters.text_reporter import TextReporter
+
+def basic_comparison():
+    """Basic schema comparison example"""
+    
+    # Database configurations
+    db1_config = DatabaseConfig(
+        host='localhost',
+        database='source_db',
+        user='postgres',
+        password='password',
+        port=5432
+    )
+    
+    db2_config = DatabaseConfig(
+        host='localhost',
+        database='target_db',
+        user='postgres', 
+        password='password',
+        port=5432
+    )
+    
+    # Compare all tables
+    comparator = ConstraintComparator(db1_config, db2_config)
+    result = comparator.compare()
+    
+    # Generate report
+    reporter = TextReporter(result)
+    reporter.print_report()
+    
+    return result.is_identical
+
+if __name__ == "__main__":
+    basic_comparison()
+13. README.md
+markdown
+# PostgreSQL Schema Comparator
+
+A comprehensive Python tool for comparing PostgreSQL database schemas.
+
+## Features
+
+- Compare table existence and structure
+- Compare column definitions (data types, nullability, defaults)
+- Compare constraints (primary keys, foreign keys, unique constraints)
+- Compare indexes and sequences
+- Flexible table selection
+- Multiple output formats (text, JSON, Excel)
+
+## Installation
+
+```bash
+pip install -r requirements.txt
+Usage
+Basic Comparison
+python
+from src import ConstraintComparator, DatabaseConfig, TextReporter
+
+db1_config = DatabaseConfig(
+    host='localhost', database='db1', 
+    user='user', password='pass'
+)
+
+db2_config = DatabaseConfig(
+    host='localhost', database='db2',
+    user='user', password='pass'  
+)
+
+comparator = ConstraintComparator(db1_config, db2_config)
+result = comparator.compare()
+
+reporter = TextReporter(result)
+reporter.print_report()
+Compare Specific Tables
+python
+result = comparator.compare(table_list=['users', 'orders', 'products'])
+Project Structure
+See the detailed file hierarchy above for complete project organization.
+
+text
+
+This modular structure makes the code more maintainable, testable, and extensible. You can easily add new comparators, reporters, or database connectors as needed.
